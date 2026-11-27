@@ -1,11 +1,70 @@
 # Incident Tracker REST API
 
-Python (FastAPI) с моделью данных учёта инцидентов (`incidents` / `services`) и поддержкой трёх хранилищ: `memdb` (по умолчанию), `postgres`, `mongo`.
+REST API сервис учёта инцидентов (`incidents` / `services`) на Python (FastAPI) с поддержкой трёх хранилищ (`memdb`, `postgres`, `mongo`) и развёртыванием в Docker с Nginx (HTTPS) и Docker Secrets.
 
-## Требования
-- Python 3.10+
+---
 
-## Сборка и запуск (фейковая БД `memdb` для проверки)
+## Практическая работа №3: Запуск в Docker (Nginx + FastAPI + PostgreSQL)
+
+### 1. Подготовка секретов и SSL-сертификатов
+Секреты и приватные ключи не хранятся в репозитории и монтируются внутрь контейнеров через `docker secrets`:
+
+```bash
+mkdir -p secrets
+echo "StrongDbPass123!" > secrets/db_password.txt
+echo "StrongGitlabPass123!" > secrets/gitlab_root_password.txt
+
+openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+  -keyout secrets/nginx.key -out secrets/nginx.crt \
+  -subj "/CN=localhost"
+
+cp secrets/nginx.crt secrets/gitlab.crt
+cp secrets/nginx.key secrets/gitlab.key
+```
+
+### 2. Запуск основного стека приложения
+Монтирование томов настроено с меткой `:Z`, поэтому отключать SELinux на хост-системе не требуется:
+
+```bash
+docker compose up -d --build
+```
+
+### 3. Проверка API по HTTPS и наличия записи в PostgreSQL
+
+**Отправка POST-запроса через Nginx по HTTPS (ожидается HTTP 200):**
+```bash
+curl -k -i -X POST https://localhost/incidents \
+  -H "Content-Type: application/json" \
+  -d '{
+    "id": 10,
+    "service_id": 1,
+    "service_name": "auth-service",
+    "title": "SSL check",
+    "description": "Created via Nginx HTTPS",
+    "severity": "low",
+    "created_at": 1732500000,
+    "resolved_at": 0
+  }'
+```
+
+**Проверка записи напрямую в таблице PostgreSQL:**
+```bash
+docker exec -it incident-db psql -U postgres -d incidents -c "SELECT * FROM incidents;"
+```
+
+### 4. Запуск и проверка GitLab по HTTPS (отдельный compose)
+
+```bash
+docker compose -f gitlab/docker-compose.yml up -d
+```
+После инициализации контейнера (занимает 3–5 минут) проверка главной страницы по HTTPS (ожидается HTTP 200):
+```bash
+curl -k -I https://localhost:8443/users/sign_in
+```
+
+---
+
+## Лабораторная работа №2: Локальный запуск с фейковой БД (`memdb`)
 
 ```bash
 python3 -m venv venv
@@ -14,16 +73,16 @@ pip install -r requirements.txt
 uvicorn app.main:app --host 0.0.0.0 --port 8080
 ```
 
-После запуска Swagger UI доступен по адресу `http://localhost:8080/docs`.
+После запуска интерактивная документация Swagger UI доступна по адресу `http://localhost:8080/docs`.
 
-## Проверка 4 методов API через `curl`
+### Проверка 4 методов API через `curl`
 
-**1. GET — получить список инцидентов:**
+**GET — получить список инцидентов:**
 ```bash
 curl -i -X GET http://localhost:8080/incidents
 ```
 
-**2. POST — создать новый инцидент (ожидается HTTP 200):**
+**POST — создать новый инцидент:**
 ```bash
 curl -i -X POST http://localhost:8080/incidents \
   -H "Content-Type: application/json" \
@@ -39,7 +98,7 @@ curl -i -X POST http://localhost:8080/incidents \
   }'
 ```
 
-**3. PUT — обновить инцидент:**
+**PUT — обновить инцидент:**
 ```bash
 curl -i -X PUT http://localhost:8080/incidents \
   -H "Content-Type: application/json" \
@@ -55,7 +114,7 @@ curl -i -X PUT http://localhost:8080/incidents \
   }'
 ```
 
-**4. DELETE — удалить инцидент:**
+**DELETE — удалить инцидент:**
 ```bash
 curl -i -X DELETE http://localhost:8080/incidents \
   -H "Content-Type: application/json" \
@@ -66,16 +125,3 @@ curl -i -X DELETE http://localhost:8080/incidents \
     "description": ""
   }'
 ```
-
-## Настройка для PostgreSQL и MongoDB (переменные окружения и Docker Secrets)
-
-Выбор хранилища задаётся переменной `DB_TYPE` (`memdb` | `postgres` | `mongo`):
-
-* **PostgreSQL (`DB_TYPE=postgres`):**
-  * `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`
-  * `POSTGRES_PASSWORD` или `POSTGRES_PASSWORD_FILE` (путь к файлу секрета, например `/run/secrets/db_password`)
-  * Схема таблиц находится в `schema.sql`
-
-* **MongoDB (`DB_TYPE=mongo`):**
-  * `MONGO_HOST`, `MONGO_PORT`, `MONGO_DB`, `MONGO_USER`
-  * `MONGO_PASSWORD` или `MONGO_PASSWORD_FILE`
