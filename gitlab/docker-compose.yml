@@ -1,0 +1,61 @@
+# Описываем сервисы для развёртывания локального GitLab CE
+services:
+  # Основной контейнер GitLab Community Edition
+  gitlab:
+    # Используем официальный образ GitLab CE
+    image: gitlab/gitlab-ce:latest
+    # Имя контейнера GitLab
+    container_name: gitlab-ce
+    # Автоматический перезапуск при сбоях
+    restart: unless-stopped
+    # Задаём внутреннее имя хоста контейнера
+    hostname: localhost
+    # Передаём настройки GitLab через переменную окружения GITLAB_OMNIBUS_CONFIG
+    environment:
+      GITLAB_OMNIBUS_CONFIG: |
+        # Указываем внешний URL с протоколом HTTPS и портом 8443
+        external_url 'https://localhost:8443'
+        # Включаем встроенный Nginx внутри GitLab
+        nginx['enable'] = true
+        # Отключаем автоматический выпуск сертификатов Let's Encrypt для локального домена
+        letsencrypt['enable'] = false
+        # Указываем пути к SSL-сертификату и ключу, смонтированным через docker secrets
+        nginx['ssl_certificate'] = "/run/secrets/gitlab_cert"
+        nginx['ssl_certificate_key'] = "/run/secrets/gitlab_key"
+        # Указываем файл с начальным паролем администратора root из docker secrets
+        gitlab_rails['initial_root_password'] = File.read('/run/secrets/gitlab_root_password').strip
+    # Пробрасываем порты HTTPS (8443), HTTP (8081) и SSH (2222) на хост
+    ports:
+      - "8443:8443"
+      - "8081:80"
+      - "2222:22"
+    # Подключаем секреты (SSL-сертификат, ключ и пароль root) в /run/secrets/
+    secrets:
+      - gitlab_cert
+      - gitlab_key
+      - gitlab_root_password
+    # Монтируем постоянные тома для конфигурации, логов и данных GitLab с меткой SELinux (:Z)
+    volumes:
+      - gitlab_config:/etc/gitlab:Z
+      - gitlab_logs:/var/log/gitlab:Z
+      - gitlab_data:/var/opt/gitlab:Z
+    # Увеличиваем размер разделяемой памяти, необходимый для работы PostgreSQL и Puma внутри GitLab
+    shm_size: '256m'
+
+# Описываем используемые секреты из локальной папки secrets проекта
+secrets:
+  # SSL-сертификат для HTTPS в GitLab
+  gitlab_cert:
+    file: ../secrets/gitlab.crt
+  # Приватный SSL-ключ для GitLab
+  gitlab_key:
+    file: ../secrets/gitlab.key
+  # Начальный пароль пользователя root в GitLab
+  gitlab_root_password:
+    file: ../secrets/gitlab_root_password.txt
+
+# Объявляем постоянные тома Docker для сохранности данных GitLab
+volumes:
+  gitlab_config:
+  gitlab_logs:
+  gitlab_data:

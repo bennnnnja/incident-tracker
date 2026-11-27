@@ -1,0 +1,116 @@
+# Описываем сервисы (контейнеры) нашего приложения
+services:
+  # Сервис базы данных PostgreSQL
+  db:
+    # Используем официальный образ PostgreSQL 16 на базе Alpine
+    image: postgres:16-alpine
+    # Имя контейнера для удобного обращения в логах и командах
+    container_name: incident-db
+    # Перезапускаем контейнер автоматически при сбоях
+    restart: unless-stopped
+    # Переменные окружения для инициализации базы данных
+    environment:
+      # Имя создаваемой базы данных (берётся из .env или по умолчанию incidents)
+      POSTGRES_DB: ${POSTGRES_DB:-incidents}
+      # Имя суперпользователя БД
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      # Путь к файлу с паролем, смонтированному через docker secrets
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    # Подключаем секрет с паролем БД внутрь контейнера
+    secrets:
+      - db_password
+    # Монтируем том для хранения данных и SQL-скрипт создания таблиц (:Z для работы с SELinux)
+    volumes:
+      - pg_data:/var/lib/postgresql/data:Z
+      - ./schema.sql:/docker-entrypoint-initdb.d/init.sql:ro,Z
+    # Проверка готовности PostgreSQL принимать подключения
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-incidents}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # Подключаем контейнер к изолированной внутренней сети проекта
+    networks:
+      - app_net
+
+  # Сервис нашего REST API приложения на FastAPI
+  app:
+    # Собираем образ из Dockerfile в текущей директории
+    build:
+      context: .
+      dockerfile: Dockerfile
+    # Имя контейнера приложения
+    container_name: incident-api
+    # Автоматический перезапуск при сбоях
+    restart: unless-stopped
+    # Переменные окружения для подключения приложения к PostgreSQL
+    environment:
+      # Переключаем хранилище с фейкового memdb на postgres
+      DB_TYPE: postgres
+      # Имя хоста БД совпадает с именем сервиса db в docker-compose
+      POSTGRES_HOST: db
+      # Стандартный порт PostgreSQL внутри сети Docker
+      POSTGRES_PORT: 5432
+      # Имя базы данных
+      POSTGRES_DB: ${POSTGRES_DB:-incidents}
+      # Имя пользователя БД
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      # Путь к файлу с паролем из docker secrets
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    # Подключаем секрет с паролем БД к контейнеру приложения
+    secrets:
+      - db_password
+    # Запускаем приложение только после полной готовности базы данных
+    depends_on:
+      db:
+        condition: service_healthy
+    # Подключаем приложение к внутренней сети (наружу порт не публикуем, доступ только через Nginx)
+    networks:
+      - app_net
+
+  # Веб-сервер и обратный прокси Nginx с поддержкой HTTPS
+  nginx:
+    # Используем официальный облегчённый образ Nginx
+    image: nginx:1.27-alpine
+    # Имя контейнера Nginx
+    container_name: incident-nginx
+    # Автоматический перезапуск при сбоях
+    restart: unless-stopped
+    # Пробрасываем порты HTTP (80) и HTTPS (443) на хост-машину
+    ports:
+      - "80:80"
+      - "443:443"
+    # Монтируем конфигурационный файл Nginx в режиме только для чтения с меткой SELinux (:ro,Z)
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro,Z
+    # Подключаем SSL-сертификат и приватный ключ через docker secrets
+    secrets:
+      - ssl_cert
+      - ssl_key
+    # Запускаем Nginx после старта контейнера с приложением
+    depends_on:
+      - app
+    # Подключаем Nginx к внутренней сети для связи с контейнером app
+    networks:
+      - app_net
+
+# Описываем секреты, которые Docker смонтирует в /run/secrets/ соответствующих контейнеров
+secrets:
+  # Пароль от базы данных PostgreSQL
+  db_password:
+    file: ./secrets/db_password.txt
+  # Публичный SSL-сертификат для Nginx
+  ssl_cert:
+    file: ./secrets/nginx.crt
+  # Приватный SSL-ключ для Nginx
+  ssl_key:
+    file: ./secrets/nginx.key
+
+# Объявляем именованный том для сохранения данных PostgreSQL между перезапусками
+volumes:
+  pg_data:
+
+# Объявляем пользовательскую bridge-сеть для взаимодействия контейнеров по именам сервисов
+networks:
+  app_net:
+    driver: bridge
